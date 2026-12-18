@@ -1,4 +1,4 @@
-import { Component, inject, input, OnInit, signal } from '@angular/core';
+import { Component, inject, input, OnInit, signal, ChangeDetectorRef } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { Api, msgErro, Toast } from '../core/api.service';
@@ -105,6 +105,7 @@ export class FormPage implements OnInit {
   private api = inject(Api);
   private router = inject(Router);
   private toast = inject(Toast);
+  private cdr = inject(ChangeDetectorRef);
   id = input<string>();
   etapas = ETAPAS;
   meEpp = ME_EPP;
@@ -135,6 +136,8 @@ export class FormPage implements OnInit {
       novo[k] = DATAS.includes(k) ? isoParaInput(v) : v == null ? '' : String(v);
     }
     this.f = novo;
+    // app sem zone.js: após um await, avisa o Angular que o formulário mudou
+    this.cdr.markForCheck();
   }
 
   async buscarPncp() {
