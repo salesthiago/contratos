@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { authGuard } from './core/api.service';
+import { adminGuard, authGuard, superAdminGuard } from './core/api.service';
 
 export const routes: Routes = [
   { path: 'login', loadComponent: () => import('./pages/login').then((m) => m.LoginPage), title: 'Entrar — HRL Licitações' },
@@ -16,6 +16,9 @@ export const routes: Routes = [
       { path: 'oportunidades/:id', loadComponent: () => import('./pages/detalhe').then((m) => m.DetalhePage), title: 'Oportunidade — HRL Licitações' },
       { path: 'acoes', loadComponent: () => import('./pages/acoes').then((m) => m.AcoesPage), title: 'Ações — HRL Licitações' },
       { path: 'config', loadComponent: () => import('./pages/config').then((m) => m.ConfigPage), title: 'Importação PNCP — HRL Licitações' },
+      { path: 'conta', loadComponent: () => import('./pages/conta').then((m) => m.ContaPage), title: 'Minha conta — HRL Licitações' },
+      { path: 'usuarios', canActivate: [adminGuard], loadComponent: () => import('./pages/usuarios').then((m) => m.UsuariosPage), title: 'Usuários — HRL Licitações' },
+      { path: 'empresas', canActivate: [superAdminGuard], loadComponent: () => import('./pages/empresas').then((m) => m.EmpresasPage), title: 'Empresas — HRL Licitações' },
     ],
   },
   { path: '**', redirectTo: '' },

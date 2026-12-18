@@ -1,6 +1,6 @@
 import { Component, inject, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Api, msgErro, Toast } from '../core/api.service';
+import { Api, msgErro, Sessao, Toast } from '../core/api.service';
 import { DataPipe } from '../core/format';
 import { ConfigImportacao, Importacao } from '../core/models';
 
@@ -16,6 +16,7 @@ import { ConfigImportacao, Importacao } from '../core/models';
       <button class="btn primario" (click)="rodar()" [disabled]="rodando()">{{ rodando() ? 'Consultando o PNCP…' : 'Rodar agora' }}</button>
     </div>
     @if (erro()) { <p class="erro-txt">{{ erro() }}</p> }
+    @if (!admin()) { <p class="aviso">Só administradores da empresa podem alterar a configuração. Você pode consultar e rodar a importação.</p> }
 
     @if (c(); as c) {
       <form class="card form-grid" (ngSubmit)="salvar()">
@@ -44,7 +45,7 @@ import { ConfigImportacao, Importacao } from '../core/models';
 
         <div class="span2 botoes">
           <button type="button" class="btn link" (click)="restaurar()">Restaurar padrão</button>
-          <button class="btn primario" [disabled]="salvando()">{{ salvando() ? 'Salvando…' : 'Salvar configuração' }}</button>
+          <button class="btn primario" [disabled]="salvando() || !admin()">{{ salvando() ? 'Salvando…' : 'Salvar configuração' }}</button>
         </div>
       </form>
     }
@@ -69,6 +70,8 @@ import { ConfigImportacao, Importacao } from '../core/models';
 export class ConfigPage implements OnInit {
   private api = inject(Api);
   private toast = inject(Toast);
+  private sessao = inject(Sessao).info;
+  admin = () => this.sessao()?.usuario.papel === 'admin';
   c = signal<ConfigImportacao | null>(null);
   padrao: ConfigImportacao | null = null;
   hist = signal<Importacao[]>([]);

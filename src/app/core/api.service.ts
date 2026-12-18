@@ -2,18 +2,60 @@ import { HttpClient, HttpErrorResponse, HttpInterceptorFn, HttpParams } from '@a
 import { inject, Injectable, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { catchError, firstValueFrom, map, of, throwError } from 'rxjs';
-import { Acao, ConfigImportacao, Dashboard, Importacao, Oportunidade } from './models';
+import { Acao, ConfigImportacao, Dashboard, Empresa, Importacao, Oportunidade, Papel, SessaoInfo, Usuario } from './models';
+
+/** Usuário e empresa da sessão atual (preenchido pelo authGuard e pelo login). */
+@Injectable({ providedIn: 'root' })
+export class Sessao {
+  readonly info = signal<SessaoInfo | null>(null);
+}
 
 @Injectable({ providedIn: 'root' })
 export class Api {
   private http = inject(HttpClient);
   private base = '/api';
 
-  login(senha: string) {
-    return firstValueFrom(this.http.post(`${this.base}/auth/login`, { senha }));
+  private sessao = inject(Sessao);
+
+  async login(email: string, senha: string) {
+    const s = await firstValueFrom(this.http.post<SessaoInfo>(`${this.base}/auth/login`, { email, senha }));
+    this.sessao.info.set(s);
+    return s;
   }
-  logout() {
-    return firstValueFrom(this.http.post(`${this.base}/auth/logout`, {}));
+  async logout() {
+    await firstValueFrom(this.http.post(`${this.base}/auth/logout`, {}));
+    this.sessao.info.set(null);
+  }
+  async trocarSenha(atual: string, nova: string) {
+    const s = await firstValueFrom(this.http.post<SessaoInfo>(`${this.base}/conta/senha`, { atual, nova }));
+    this.sessao.info.set(s);
+    return s;
+  }
+  async atualizarConta(nome: string) {
+    const s = await firstValueFrom(this.http.patch<SessaoInfo>(`${this.base}/conta`, { nome }));
+    this.sessao.info.set(s);
+    return s;
+  }
+  usuarios() {
+    return firstValueFrom(this.http.get<Usuario[]>(`${this.base}/usuarios`));
+  }
+  criarUsuario(dados: { nome: string; email: string; papel: Papel }) {
+    return firstValueFrom(this.http.post<{ usuario: Usuario; senha_provisoria: string }>(`${this.base}/usuarios`, dados));
+  }
+  atualizarUsuario(id: number, dados: Partial<Pick<Usuario, 'nome' | 'papel' | 'ativo'>>) {
+    return firstValueFrom(this.http.patch<Usuario>(`${this.base}/usuarios/${id}`, dados));
+  }
+  redefinirSenha(id: number) {
+    return firstValueFrom(this.http.post<{ senha_provisoria: string }>(`${this.base}/usuarios/${id}/redefinir-senha`, {}));
+  }
+  empresas() {
+    return firstValueFrom(this.http.get<Empresa[]>(`${this.base}/empresas`));
+  }
+  criarEmpresa(dados: { cnpj: string; razao_social: string; nome_fantasia?: string; admin: { nome: string; email: string } }) {
+    return firstValueFrom(this.http.post<{ empresa: Empresa; usuario: Usuario; senha_provisoria: string }>(`${this.base}/empresas`, dados));
+  }
+  atualizarEmpresa(id: number, dados: Partial<Pick<Empresa, 'razao_social' | 'nome_fantasia' | 'ativo'>>) {
+    return firstValueFrom(this.http.patch<Empresa>(`${this.base}/empresas/${id}`, dados));
   }
   dashboard() {
     return firstValueFrom(this.http.get<Dashboard>(`${this.base}/dashboard`));
@@ -101,19 +143,40 @@ export class Toast {
 
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const router = inject(Router);
+  const sessao = inject(Sessao);
   return next(req).pipe(
     catchError((e: HttpErrorResponse) => {
-      if (e.status === 401 && !req.url.includes('/auth/')) router.navigate(['/login']);
+      if (e.status === 401 && !req.url.includes('/auth/')) {
+        sessao.info.set(null);
+        router.navigate(['/login']);
+      }
+      if (e.status === 403 && sessao.info()?.usuario.deve_trocar_senha) router.navigate(['/conta']);
       return throwError(() => e);
     }),
   );
 };
 
-export const authGuard: CanActivateFn = () => {
+/** Exige sessão; com senha provisória, só deixa abrir "Minha conta". */
+export const authGuard: CanActivateFn = (_route, state) => {
   const http = inject(HttpClient);
   const router = inject(Router);
-  return http.get('/api/auth/me').pipe(
-    map(() => true),
+  const sessao = inject(Sessao);
+  return http.get<SessaoInfo>('/api/auth/me').pipe(
+    map((s) => {
+      sessao.info.set(s);
+      if (s.usuario.deve_trocar_senha && !state.url.startsWith('/conta')) return router.createUrlTree(['/conta']);
+      return true;
+    }),
     catchError(() => of(router.createUrlTree(['/login']))),
   );
+};
+
+export const adminGuard: CanActivateFn = () => {
+  const s = inject(Sessao).info();
+  return s?.usuario.papel === 'admin' ? true : inject(Router).createUrlTree(['/']);
+};
+
+export const superAdminGuard: CanActivateFn = () => {
+  const s = inject(Sessao).info();
+  return s?.usuario.super_admin ? true : inject(Router).createUrlTree(['/']);
 };

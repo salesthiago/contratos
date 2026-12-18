@@ -11,6 +11,7 @@ import handler from '../api/index';
 import { setDb } from '../server/db';
 
 process.env['APP_PASSWORD'] ??= 'dev';
+process.env['ADMIN_EMAIL'] ??= 'admin@local.dev';
 process.env['AUTH_SECRET'] ??= 'segredo-local-de-desenvolvimento';
 
 async function main() {
@@ -37,7 +38,7 @@ async function main() {
     if (!existsSync(alvo)) { res.statusCode = 404; return res.end('Rode npm run build ou use npm start.'); }
     res.setHeader('Content-Type', tipos[extname(alvo)] ?? 'application/octet-stream');
     res.end(readFileSync(alvo));
-  }).listen(3000, () => console.log(`API local em http://localhost:3000 (senha: ${process.env['APP_PASSWORD']})`));
+  }).listen(3000, () => console.log(`API local em http://localhost:3000 (login: ${process.env['ADMIN_EMAIL']} / ${process.env['APP_PASSWORD']})`));
 }
 
 main();

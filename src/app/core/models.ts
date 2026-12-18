@@ -139,3 +139,39 @@ export function diasAte(iso: string | null | undefined): number | null {
   const ms = new Date(iso).getTime() - Date.now();
   return Math.floor(ms / 86400000);
 }
+
+export type Papel = 'admin' | 'membro';
+
+export interface SessaoInfo {
+  usuario: { id: number; nome: string; email: string; papel: Papel; super_admin: boolean; deve_trocar_senha: boolean };
+  empresa: { id: number; cnpj: string; razao_social: string; nome_fantasia: string | null };
+}
+
+export interface Usuario {
+  id: number;
+  empresa_id: number;
+  nome: string;
+  email: string;
+  papel: Papel;
+  super_admin: boolean;
+  ativo: boolean;
+  deve_trocar_senha: boolean;
+  ultimo_acesso: string | null;
+  created_at: string;
+}
+
+export interface Empresa {
+  id: number;
+  cnpj: string;
+  razao_social: string;
+  nome_fantasia: string | null;
+  ativo: boolean;
+  created_at: string;
+  usuarios_ativos?: number;
+  oportunidades?: number;
+}
+
+export function formatarCnpj(c: string | null | undefined): string {
+  const d = (c ?? '').replace(/\D/g, '');
+  return d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : (c ?? '');
+}

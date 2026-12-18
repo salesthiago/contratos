@@ -209,13 +209,25 @@ function aaaammdd(d: Date): string {
   return d.toISOString().slice(0, 10).replace(/-/g, '');
 }
 
-export async function lerConfig(): Promise<ConfigImportacao> {
-  const rows = await db().query<{ valor: ConfigImportacao }>(`select valor from configuracoes where chave = 'importacao'`);
+export function chaveConfig(empresaId: number): string {
+  return `importacao:${empresaId}`;
+}
+
+export async function lerConfig(empresaId: number): Promise<ConfigImportacao> {
+  const rows = await db().query<{ valor: ConfigImportacao }>(`select valor from configuracoes where chave = $1`, [chaveConfig(empresaId)]);
   return rows[0]?.valor ? { ...CONFIG_PADRAO, ...rows[0].valor } : CONFIG_PADRAO;
+}
+
+export async function salvarConfig(empresaId: number, cfg: ConfigImportacao): Promise<void> {
+  await db().query(
+    `insert into configuracoes (chave, valor) values ($1, $2) on conflict (chave) do update set valor = excluded.valor, updated_at = now()`,
+    [chaveConfig(empresaId), JSON.stringify(cfg)],
+  );
 }
 
 export interface ResultadoImportacao {
   id: number;
+  empresa_id: number;
   analisados: number;
   compativeis: number;
   novos: number;
@@ -223,83 +235,145 @@ export interface ResultadoImportacao {
   novosIds: number[];
 }
 
-/** Consulta editais com propostas abertas, filtra pelos CNAEs e cria oportunidades novas (sem duplicar). */
-export async function importarPncp(origem: 'cron' | 'manual', fetcher: typeof getJson = getJson): Promise<ResultadoImportacao> {
-  const cfg = await lerConfig();
-  const [{ id }] = await db().query<{ id: number }>(`insert into importacoes (origem) values ($1) returning id`, [origem]);
+function chaveFonte(f: Fonte): string {
+  return `${f.modalidade}|${f.uf ?? ''}`;
+}
+
+/**
+ * Consulta editais com propostas abertas e cria oportunidades novas para cada empresa (sem duplicar).
+ * O PNCP é consultado uma única vez por fonte (modalidade × UF); cada empresa aplica os próprios termos,
+ * exclusões e limite de valor.
+ * - manual: só a empresa informada (mesmo com a importação automática desligada);
+ * - cron: todas as empresas ativas com a importação automática ligada.
+ */
+export async function importarPncp(
+  origem: 'cron' | 'manual',
+  fetcher: typeof getJson = getJson,
+  empresaId?: number,
+): Promise<ResultadoImportacao[]> {
+  let empresas: { id: number }[];
+  if (origem === 'manual') {
+    if (!empresaId) throw new Error('Empresa não informada.');
+    empresas = [{ id: empresaId }];
+  } else {
+    empresas = await db().query<{ id: number }>(`select id from empresas where ativo order by id`);
+  }
+
+  const alvos: { id: number; cfg: ConfigImportacao; importacaoId: number }[] = [];
+  for (const e of empresas) {
+    const cfg = await lerConfig(e.id);
+    if (origem === 'cron' && !cfg.ativo) continue;
+    const [{ id }] = await db().query<{ id: number }>(`insert into importacoes (origem, empresa_id) values ($1, $2) returning id`, [origem, e.id]);
+    alvos.push({ id: e.id, cfg, importacaoId: id });
+  }
+  if (!alvos.length) return [];
+
   const inicio = Date.now();
   const limiteMs = 50_000;
-  const erros: string[] = [];
-  const vistos = new Map<string, any>();
-  let analisados = 0;
 
-  if (cfg.ativo || origem === 'manual') {
-    const dataFinal = aaaammdd(new Date(Date.now() + cfg.diasHorizonte * 86400000));
-    for (const f of cfg.fontes) {
-      for (let pagina = 1; pagina <= f.maxPaginas; pagina++) {
-        if (Date.now() - inicio > limiteMs) {
-          erros.push('Tempo limite atingido; algumas páginas não foram lidas.');
-          break;
-        }
-        const qs = new URLSearchParams({ dataFinal, codigoModalidadeContratacao: String(f.modalidade), pagina: String(pagina), tamanhoPagina: '50' });
-        if (f.uf) qs.set('uf', f.uf);
-        try {
-          const resp = await fetcher(`${CONSULTA}/v1/contratacoes/proposta?${qs}`);
-          const lista: any[] = resp?.data ?? [];
-          analisados += lista.length;
-          for (const rec of lista) if (rec?.numeroControlePNCP) vistos.set(rec.numeroControlePNCP, rec);
-          if (!lista.length || (resp?.paginasRestantes ?? 0) <= 0) break;
-        } catch (e: any) {
-          erros.push(`Modalidade ${f.modalidade}/${f.uf ?? 'BR'} pág. ${pagina}: ${e?.message ?? e}`);
-          break;
-        }
+  // fontes únicas: maior nº de páginas e maior horizonte entre as empresas
+  const fontes = new Map<string, Fonte>();
+  let dias = 1;
+  for (const a of alvos) {
+    dias = Math.max(dias, a.cfg.diasHorizonte);
+    for (const f of a.cfg.fontes) {
+      const k = chaveFonte(f);
+      const atual = fontes.get(k);
+      if (!atual || atual.maxPaginas < f.maxPaginas) fontes.set(k, f);
+    }
+  }
+
+  const porFonte = new Map<string, any[]>();
+  const errosFonte = new Map<string, string>();
+  const dataFinal = aaaammdd(new Date(Date.now() + dias * 86400000));
+  for (const [k, f] of fontes) {
+    const lista: any[] = [];
+    for (let pagina = 1; pagina <= f.maxPaginas; pagina++) {
+      if (Date.now() - inicio > limiteMs) {
+        errosFonte.set(k, 'Tempo limite atingido; algumas páginas não foram lidas.');
+        break;
+      }
+      const qs = new URLSearchParams({ dataFinal, codigoModalidadeContratacao: String(f.modalidade), pagina: String(pagina), tamanhoPagina: '50' });
+      if (f.uf) qs.set('uf', f.uf);
+      try {
+        const resp = await fetcher(`${CONSULTA}/v1/contratacoes/proposta?${qs}`);
+        const dados: any[] = resp?.data ?? [];
+        lista.push(...dados);
+        if (!dados.length || (resp?.paginasRestantes ?? 0) <= 0) break;
+      } catch (e: any) {
+        errosFonte.set(k, `Modalidade ${f.modalidade}/${f.uf ?? 'BR'} pág. ${pagina}: ${e?.message ?? e}`);
+        break;
       }
     }
+    porFonte.set(k, lista);
   }
 
-  let compativeis = 0;
-  const novosIds: number[] = [];
+  const cacheMeEpp = new Map<string, string>();
+  const resultados: ResultadoImportacao[] = [];
   const agora = Date.now();
-  for (const rec of vistos.values()) {
-    const cls = classificarObjeto(String(rec.objetoCompra ?? ''), cfg);
-    if (!cls.compativel) continue;
-    const d = mapRegistro(rec);
-    if (d.data_fim_propostas && new Date(d.data_fim_propostas).getTime() < agora) continue;
-    compativeis++;
 
-    const existe = await db().query(`select 1 from oportunidades where numero_controle_pncp = $1`, [d.numero_controle_pncp]);
-    if (existe.length) continue;
-
-    const ehDispensa = d.modalidade_id === 8;
-    if (!ehDispensa && Date.now() - inicio < limiteMs + 5000) {
-      d.me_epp = await beneficioMeEpp({ cnpj: d.cnpj_orgao, ano: rec.anoCompra, sequencial: rec.sequencialCompra }, fetcher).catch(() => 'nao_informado');
+  for (const a of alvos) {
+    const erros: string[] = [];
+    const vistos = new Map<string, any>();
+    let analisados = 0;
+    for (const f of a.cfg.fontes) {
+      const k = chaveFonte(f);
+      const lista = porFonte.get(k) ?? [];
+      analisados += lista.length;
+      for (const rec of lista) if (rec?.numeroControlePNCP) vistos.set(rec.numeroControlePNCP, rec);
+      const err = errosFonte.get(k);
+      if (err && !erros.includes(err)) erros.push(err);
     }
-    const valorOk = d.valor_estimado == null || d.valor_estimado <= cfg.valorMaximo;
-    const beneficio = ehDispensa || ['exclusivo', 'exclusivo_parcial', 'cota'].includes(d.me_epp);
-    const aderencia = valorOk && beneficio ? 'alta' : 'media';
 
-    const ins = await db().query<{ id: number }>(
-      `insert into oportunidades (numero_controle_pncp, orgao, cnpj_orgao, uf, municipio, modalidade, numero_edital, processo, objeto,
-        valor_estimado, data_publicacao, data_abertura_propostas, data_fim_propostas, me_epp, link_pncp, link_sistema, plataforma,
-        etapa, aderencia, cnae, origem, observacoes)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'novo',$18,$19,'pncp_auto',$20)
-       on conflict (numero_controle_pncp) do nothing returning id`,
-      [d.numero_controle_pncp, d.orgao, d.cnpj_orgao, d.uf, d.municipio, d.modalidade, d.numero_edital, d.processo, d.objeto,
-        d.valor_estimado, d.data_publicacao, d.data_abertura_propostas, d.data_fim_propostas, d.me_epp, d.link_pncp, d.link_sistema,
-        d.plataforma, aderencia, cls.cnae, `Importado automaticamente do PNCP (termo: "${cls.termo}").`],
-    );
-    if (ins[0]) {
-      novosIds.push(ins[0].id);
-      await db().query(
-        `insert into interacoes (oportunidade_id, tipo, direcao, assunto, descricao) values ($1, 'sistema', 'interno', 'Importado do PNCP', $2)`,
-        [ins[0].id, `Encontrado na importação ${origem === 'cron' ? 'diária' : 'manual'} (CNAE ${cls.cnae}).`],
+    let compativeis = 0;
+    const novosIds: number[] = [];
+    for (const rec of vistos.values()) {
+      const cls = classificarObjeto(String(rec.objetoCompra ?? ''), a.cfg);
+      if (!cls.compativel) continue;
+      const d = mapRegistro(rec);
+      if (d.data_fim_propostas && new Date(d.data_fim_propostas).getTime() < agora) continue;
+      compativeis++;
+
+      const existe = await db().query(`select 1 from oportunidades where empresa_id = $1 and numero_controle_pncp = $2`, [a.id, d.numero_controle_pncp]);
+      if (existe.length) continue;
+
+      const ehDispensa = d.modalidade_id === 8;
+      if (!ehDispensa) {
+        const cache = cacheMeEpp.get(d.numero_controle_pncp);
+        if (cache) d.me_epp = cache;
+        else if (Date.now() - inicio < limiteMs + 5000) {
+          d.me_epp = await beneficioMeEpp({ cnpj: d.cnpj_orgao, ano: rec.anoCompra, sequencial: rec.sequencialCompra }, fetcher).catch(() => 'nao_informado');
+          cacheMeEpp.set(d.numero_controle_pncp, d.me_epp);
+        }
+      }
+      const valorOk = d.valor_estimado == null || d.valor_estimado <= a.cfg.valorMaximo;
+      const beneficio = ehDispensa || ['exclusivo', 'exclusivo_parcial', 'cota'].includes(d.me_epp);
+      const aderencia = valorOk && beneficio ? 'alta' : 'media';
+
+      const ins = await db().query<{ id: number }>(
+        `insert into oportunidades (empresa_id, numero_controle_pncp, orgao, cnpj_orgao, uf, municipio, modalidade, numero_edital, processo, objeto,
+          valor_estimado, data_publicacao, data_abertura_propostas, data_fim_propostas, me_epp, link_pncp, link_sistema, plataforma,
+          etapa, aderencia, cnae, origem, observacoes)
+         values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'novo',$19,$20,'pncp_auto',$21)
+         on conflict (empresa_id, numero_controle_pncp) do nothing returning id`,
+        [a.id, d.numero_controle_pncp, d.orgao, d.cnpj_orgao, d.uf, d.municipio, d.modalidade, d.numero_edital, d.processo, d.objeto,
+          d.valor_estimado, d.data_publicacao, d.data_abertura_propostas, d.data_fim_propostas, d.me_epp, d.link_pncp, d.link_sistema,
+          d.plataforma, aderencia, cls.cnae, `Importado automaticamente do PNCP (termo: "${cls.termo}").`],
       );
+      if (ins[0]) {
+        novosIds.push(ins[0].id);
+        await db().query(
+          `insert into interacoes (oportunidade_id, tipo, direcao, assunto, descricao) values ($1, 'sistema', 'interno', 'Importado do PNCP', $2)`,
+          [ins[0].id, `Encontrado na importação ${origem === 'cron' ? 'diária' : 'manual'} (CNAE ${cls.cnae}).`],
+        );
+      }
     }
-  }
 
-  await db().query(
-    `update importacoes set finalizado_em = now(), analisados = $2, compativeis = $3, novos = $4, erros = $5, detalhes = $6 where id = $1`,
-    [id, analisados, compativeis, novosIds.length, erros.length ? erros.join('\n') : null, JSON.stringify({ novosIds })],
-  );
-  return { id, analisados, compativeis, novos: novosIds.length, erros, novosIds };
+    await db().query(
+      `update importacoes set finalizado_em = now(), analisados = $2, compativeis = $3, novos = $4, erros = $5, detalhes = $6 where id = $1`,
+      [a.importacaoId, analisados, compativeis, novosIds.length, erros.length ? erros.join('\n') : null, JSON.stringify({ novosIds })],
+    );
+    resultados.push({ id: a.importacaoId, empresa_id: a.id, analisados, compativeis, novos: novosIds.length, erros, novosIds });
+  }
+  return resultados;
 }

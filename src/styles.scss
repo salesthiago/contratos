@@ -146,3 +146,17 @@ dl.dados { display: grid; grid-template-columns: 140px 1fr; gap: .35rem .75rem; 
 
 .toast { position: fixed; bottom: 1.25rem; right: 1.25rem; background: #064e3b; color: #fff; padding: .7rem 1rem; border-radius: 8px; z-index: 60; max-width: 420px; box-shadow: 0 6px 18px rgba(0,0,0,.2);
   &.erro { background: var(--perigo); } }
+
+.menu-usuario { position: relative;
+  summary { list-style: none; cursor: pointer; display: flex; flex-direction: column; align-items: flex-end; line-height: 1.15; color: #fff;
+    padding: .2rem .5rem; border-radius: 6px; &::-webkit-details-marker { display: none; } &:hover { background: rgba(255,255,255,.12); }
+    .empresa-nome { font-weight: 600; font-size: .85rem; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    small { opacity: .8; font-size: .75rem; } }
+  .menu-itens { position: absolute; right: 0; top: calc(100% + .35rem); background: #fff; border: 1px solid var(--borda); border-radius: var(--raio);
+    box-shadow: 0 8px 20px rgba(0,0,0,.15); min-width: 180px; display: flex; flex-direction: column; padding: .3rem; z-index: 40;
+    a, button { color: var(--txt); padding: .45rem .6rem; border-radius: 6px; text-align: left; background: none; border: 0; font: inherit; cursor: pointer;
+      &:hover { background: #f3f4f6; } } }
+}
+code { background: #f3f4f6; padding: .1rem .35rem; border-radius: 4px; font-size: .95em; }
+tr.feita td { opacity: .55; }
+.aviso.bloco { margin-bottom: 1rem; p { margin: .2rem 0; } }
